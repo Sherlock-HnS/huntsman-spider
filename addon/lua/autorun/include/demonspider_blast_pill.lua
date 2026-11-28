@@ -18,11 +18,164 @@ sound.Add({
 	}
 })
 
+local MAX_WEBS = 3          -- por aranha
+local BITE_RANGE = 200
+local CAMO_RANGE = 750      -- o pulo percorre ~700u em 1s; acima disso não gruda
+local CAMO_COLOR = Color(255, 255, 255, 35)
+
+-- Teto e chão ignoram players, a própria aranha e outras teias.
+local function traceSurface(ply, pill, start, offset)
+    local puppet = pill:GetPuppet()
+    return util.TraceLine({
+        start = start,
+        endpos = start + offset,
+        filter = function(ent)
+            return not (ent == pill or ent == puppet or ent:IsPlayer() or ent:GetClass() == "webtrap")
+        end,
+    })
+end
+
+local function placeWeb(ply, pill)
+    local tr = traceSurface(ply, pill, ply:GetPos() + Vector(0, 0, 4), Vector(0, 0, -10000))
+    if !tr.Hit or tr.HitSky or tr.StartSolid then return false end
+
+    local trap = ents.Create("webtrap")
+    if !IsValid(trap) then return false end
+
+    local ang = tr.HitNormal:Angle()
+    ang.p = ang.p + 90
+
+    trap:SetModelScale(.01)
+    trap:SetPos(tr.HitPos)
+    trap:SetAngles(ang)
+    trap:SetOwner(ply)
+    trap.OwnerPill = pill -- a teia some junto com a pill
+    trap:Spawn()
+
+    -- Lista em ordem de criação: a que sai é sempre a mais antiga desta aranha.
+    local webs = {}
+    for _, web in ipairs(pill.spiderWebs or {}) do
+        if IsValid(web) then webs[#webs + 1] = web end
+    end
+    webs[#webs + 1] = trap
+    while #webs > MAX_WEBS do table.remove(webs, 1):Remove() end
+    pill.spiderWebs = webs
+
+    pill:EmitSound("npc/headcrab_poison/ph_hiss1.wav", 125)
+end
+
+local function attachCamo(ply, pill, hitPos)
+    local puppet = pill:GetPuppet()
+    if !IsValid(puppet) then return end
+
+    pill.spiderCamo = {
+        view = ply:GetViewOffset(),
+        viewDucked = ply:GetViewOffsetDucked(),
+        color = puppet:GetColor(),
+        renderMode = puppet:GetRenderMode(),
+    }
+
+    ply:SetLocalVelocity(vector_origin)
+    ply:SetPos(hitPos - Vector(0, 0, 60))
+    ply:SetMoveType(MOVETYPE_NONE)
+    ply:SetViewOffset(pill.spiderCamo.view - Vector(0, 0, 100))
+    ply:SetViewOffsetDucked(pill.spiderCamo.view - Vector(0, 0, 100))
+
+    -- Transparência feita no servidor: replica para todos, inclusive quem entrar depois.
+    puppet:SetRenderMode(RENDERMODE_TRANSALPHA)
+    puppet:SetColor(CAMO_COLOR)
+    puppet:DrawShadow(false)
+
+    ply:HangEffect({
+        name = "Spider Camo",
+        time = 999,
+    })
+end
+
+local function detachCamo(ply, pill)
+    local state = pill.spiderCamo
+    pill.spiderCamo = nil
+
+    local puppet = pill:GetPuppet()
+    if IsValid(puppet) then
+        puppet:SetRenderMode(state.renderMode)
+        puppet:SetColor(state.color)
+        puppet:DrawShadow(true)
+    end
+
+    ply:SetMoveType(MOVETYPE_WALK)
+    ply:SetViewOffset(state.view)
+    ply:SetViewOffsetDucked(state.viewDucked)
+    ply:TakeEffect("Spider Camo", 1)
+end
+
+local function toggleCamo(ply, pill)
+    local timerName = "HuntsmanSpider_Camo_" .. pill:EntIndex()
+
+    if pill.spiderCamo then
+        timer.Remove(timerName)
+        detachCamo(ply, pill)
+        return
+    end
+
+    local ceiling = traceSurface(ply, pill, ply:GetPos(), Vector(0, 0, CAMO_RANGE))
+    if !ceiling.Hit or ceiling.HitSky then return false end
+
+    ply:SetVelocity(Vector(0, 0, 1000))
+
+    local function tryAttach()
+        if !IsValid(ply) or !IsValid(pill) or !ply:Alive() or ply.pk_pill_ent != pill then
+            timer.Remove(timerName)
+            return
+        end
+
+        local tr = traceSurface(ply, pill, ply:GetPos(), Vector(0, 0, 75))
+        if !tr.Hit or tr.HitSky then return end
+
+        timer.Remove(timerName)
+        attachCamo(ply, pill, tr.HitPos)
+    end
+
+    timer.Create(timerName, 0.1, 10, tryAttach)
+    tryAttach()
+
+    return 1
+end
+
+-- Mordida no Sherlock HnS: a Kill API escolhe o alvo (vivo, elegível, o mais
+-- próximo) e aqui só exigimos que não exista parede no caminho.
+local function hnsBite(ply, pill)
+    local center = ply:GetPos() + Vector(0, 0, 50)
+    local victim = SherlockHNS.FindVictim(ply, center, BITE_RANGE, {
+        filter = function(target)
+            return not util.TraceLine({
+                start = center,
+                endpos = target:WorldSpaceCenter(),
+                mask = MASK_SOLID_BRUSHONLY,
+            }).Hit
+        end,
+    })
+
+    -- Errou: retorna nil para o cooldown de ataque do killer continuar valendo.
+    if !victim then return end
+
+    local started = pk_pills.playHNSJumpscare(ply, pill, victim, 0.5, {
+        animation = "jumpscare", camera = "PILLSJUMPCAM", offset = 100,
+    })
+    if !started then return false end
+
+    timer.Simple(0.25, function()
+        if !IsValid(pill) or !IsValid(victim) or !victim:Alive() then return end
+        pill:EmitSound("spiderbite2.wav")
+        SlashModules.BloodEffect(victim, true)
+    end)
+end
+
 pk_pills.packStart("Huntsman Spider", "AnalogHorrorPills_blastnit_spider", "pills/pill_blast_sider.png")
 pk_pills.register('pill_blast_sider', {
     printName = 'Huntsman Spider',  
     model = "models/blastnit/Husntamn/JackieSpider.mdl",
-    modelScale = '0.7',
+    modelScale = 0.7,
 
     hull = Vector(32, 32, 32),
 
@@ -43,31 +196,7 @@ pk_pills.register('pill_blast_sider', {
             hnsIcon = "pill_blast_sider/trap.png",
             cooldown = 10,
             mat = Material("pill_blast_sider/trap.png", "smooth"),
-            func = function(ply, pill)
-                local totalWebs = ents.FindByClass("webtrap")
-                if #totalWebs >= 3 then totalWebs[1]:Remove() end
-
-                local tr = util.TraceLine({
-                    start = pill:GetPos(),
-                    endpos = pill:GetPos() - Vector(0, 0, 10000),
-                    filter = {ply, pill}
-                })
-
-                if !tr.Hit then return false end
-
-                local ang = tr.HitNormal:Angle()
-                --ang.y = math.random(180)
-                ang.p = ang.p + 90
-
-                local trap = ents.Create("webtrap")
-                trap:SetModelScale(.01)
-                trap:SetPos(tr.HitPos)
-                trap:SetAngles(ang)
-                trap:SetOwner(ply)
-                trap:Spawn()
-
-                pill:EmitSound("npc/headcrab_poison/ph_hiss1.wav", 125)
-            end
+            func = placeWeb
         },
         {
             name = "Camo",
@@ -76,66 +205,7 @@ pk_pills.register('pill_blast_sider', {
             hnsIcon = "pill_blast_sider/camo.png",
             cooldown = 10,
             mat = Material("pill_blast_sider/camo.png", "smooth"),
-            func = function(ply, pill)
-                local pillForm = pill:GetPillForm()
-                local pillTbl = pill.formTable
-
-                local puppet = pill:GetPuppet()
-
-                local camOffset = pill.formTable.camera and pill.formTable.camera.offset or Vector(0, 0, 64)
-
-                if ply:GetMoveType() == MOVETYPE_NONE then
-                    puppet:SetMaterial("")
-                    puppet:DrawShadow(true)
-
-                    ply:SetMoveType(MOVETYPE_WALK)
-                    ply:SetViewOffset(camOffset)
-    
-                    ply:TakeEffect("Spider Camo", 1)
-                else
-                    local tr = util.TraceLine({
-                        start = pill:GetPos(),
-                        endpos = pill:GetPos() + Vector(0, 0, 1000),
-                        filter = {ply, pill}
-                    })
-
-                    if !tr.Hit or tr.HitSky then return false end
-
-                    ply:SetVelocity(Vector(0, 0, 1000))
-                    
-                    local found = false
-                    for i = 0, 10 do
-                        timer.Simple(0.1*i, function()
-                            if found then return end
-                            if !IsValid(ply) or !IsValid(pill) then return end
-                            
-                            local tr = util.TraceLine({
-                                start = pill:GetPos(),
-                                endpos = pill:GetPos() + Vector(0, 0, 75),
-                                filter = {ply, pill}
-                            })
-    
-                            if !tr.Hit then return end
-                            found = true
-                            
-                            ply:SetPos(tr.HitPos - Vector(0, 0, 60))
-    
-                            puppet:DrawShadow(false)
-
-                            ply:SetViewOffset(camOffset - Vector(0, 0, 100))
-                            
-                            ply:SetMoveType(MOVETYPE_NONE)
-    
-                            ply:HangEffect({
-                                name = "Spider Camo",
-                                time = 999,
-                            })
-                        end)
-                    end
-
-                    return 1
-                end
-            end
+            func = toggleCamo
         },
         {
             name = "Boost",
@@ -162,8 +232,7 @@ pk_pills.register('pill_blast_sider', {
             jumpscare = "kill",
             walk = "walk",
             run = "run",
-            attack = "attack 1",
-            jump = "jump",
+            crouch_walk = "sneak",
         },
     },
     moveSpeed = {
@@ -199,7 +268,6 @@ pk_pills.register('pill_blast_sider', {
         func = function(ply, ent)
         end,
     },
-    noragdoll = true,
     reload = function(ply,ent)
     end,
     flashlight = function(ply, ent)
@@ -209,7 +277,7 @@ pk_pills.register('pill_blast_sider', {
     -- The legacy damage branches are for Sandbox and NPCs.
     form.hnsKillAPI = true
     form.hnsAbilities = {
-        { id = "attack", name = "Ataque", key = IN_ATTACK, OnUse = form.attack.func },
+        { id = "attack", name = "Ataque", key = IN_ATTACK, OnUse = hnsBite },
     }
     form.attack, form.attack2, form.reload = nil, nil, nil
     SlashModules.ConfigureHNSAbilities(form)

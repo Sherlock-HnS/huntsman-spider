@@ -142,18 +142,37 @@ local function toggleCamo(ply, pill)
     return 1
 end
 
+local function wallBetween(from, to)
+    return util.TraceLine({ start = from, endpos = to, mask = MASK_SOLID_BRUSHONLY }).Hit
+end
+
+-- A aranha é baixa (hull de 32): um único ponto 50 unidades acima do chão fica
+-- dentro do teto em dutos e vãos, e aí nenhuma mordida acertava. Basta uma
+-- linha livre entre o corpo da aranha e o corpo da vítima.
+local function biteReaches(ply, target)
+    local base = ply:GetPos()
+    local body = base + Vector(0, 0, 8)
+    local goals = { target:WorldSpaceCenter(), target:EyePos() }
+
+    for _, height in ipairs({ 8, 24, 50 }) do
+        local start = base + Vector(0, 0, height)
+        -- Só usa um ponto alto alcançável do corpo: nunca morde através do teto.
+        if height == 8 or not wallBetween(body, start) then
+            for _, goal in ipairs(goals) do
+                if not wallBetween(start, goal) then return true end
+            end
+        end
+    end
+
+    return false
+end
+
 -- Mordida no Sherlock HnS: a Kill API escolhe o alvo (vivo, elegível, o mais
 -- próximo) e aqui só exigimos que não exista parede no caminho.
 local function hnsBite(ply, pill)
     local center = ply:GetPos() + Vector(0, 0, 50)
     local victim = SherlockHNS.FindVictim(ply, center, BITE_RANGE, {
-        filter = function(target)
-            return not util.TraceLine({
-                start = center,
-                endpos = target:WorldSpaceCenter(),
-                mask = MASK_SOLID_BRUSHONLY,
-            }).Hit
-        end,
+        filter = function(target) return biteReaches(ply, target) end,
     })
 
     -- Errou: retorna nil para o cooldown de ataque do killer continuar valendo.

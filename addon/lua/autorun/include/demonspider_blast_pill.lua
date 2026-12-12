@@ -193,6 +193,7 @@ end
 pk_pills.packStart("Huntsman Spider", "AnalogHorrorPills_blastnit_spider", "pills/pill_blast_sider.png")
 pk_pills.register('pill_blast_sider', {
     printName = 'Huntsman Spider',  
+    hnsHitbox = {}, -- Hitbox API: caixa = hull da pill (tiros redirecionados)
     model = "models/blastnit/Husntamn/JackieSpider.mdl",
     modelScale = 0.7,
 
